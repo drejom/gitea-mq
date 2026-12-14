@@ -98,6 +98,27 @@ func TestLoad_BatchMax(t *testing.T) {
 	}
 }
 
+func TestLoad_PriorityLabel(t *testing.T) {
+	setEnv(t, giteaEnv)
+	t.Setenv("GITEA_MQ_PRIORITY_LABEL", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PriorityLabel != "" {
+		t.Fatalf("default PriorityLabel = %q, want empty (FIFO)", cfg.PriorityLabel)
+	}
+
+	t.Setenv("GITEA_MQ_PRIORITY_LABEL", " urgent ")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PriorityLabel != "urgent" {
+		t.Fatalf("PriorityLabel = %q, want %q", cfg.PriorityLabel, "urgent")
+	}
+}
+
 func TestLoad_NoForgeFails(t *testing.T) {
 	setEnv(t, baseEnv)
 	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "no forge configured") {

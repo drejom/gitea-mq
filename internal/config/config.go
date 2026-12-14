@@ -27,6 +27,7 @@ type Config struct {
 	CheckTimeout        time.Duration
 	RequiredChecks      []string
 	MergeLabel          string
+	PriorityLabel       string
 	SkipQueueIfUpToDate bool
 	BatchMax            int
 	BisectMaxSteps      int
@@ -153,6 +154,9 @@ func Load() (*Config, error) {
 	if cfg.MergeLabel == "none" {
 		cfg.MergeLabel = ""
 	}
+
+	// Empty keeps pure FIFO head selection.
+	cfg.PriorityLabel = strings.TrimSpace(os.Getenv("GITEA_MQ_PRIORITY_LABEL"))
 
 	cfg.SkipQueueIfUpToDate, err = parseBool("GITEA_MQ_SKIP_QUEUE_IF_UP_TO_DATE", true)
 	if err != nil {

@@ -63,9 +63,13 @@ WHERE qe.state NOT IN ('failed', 'cancelled')
 ORDER BY r.owner, r.name, qe.target_branch, qe.enqueued_at ASC;
 
 -- name: GetHeadOfQueue :one
+-- In-flight entries (testing/success) outrank queued ones so a candidate
+-- selected ahead of older queued entries (priority label) stays the head.
+-- Under pure FIFO the in-flight entry is always the oldest, so the order is
+-- unchanged.
 SELECT * FROM queue_entries
 WHERE repo_id = $1 AND target_branch = $2
-ORDER BY enqueued_at ASC
+ORDER BY (state IN ('testing', 'success')) DESC, enqueued_at ASC
 LIMIT 1;
 
 -- name: CountQueuePosition :one

@@ -63,6 +63,7 @@ func run() error {
 		"idle_poll_interval", cfg.IdlePollInterval,
 		"check_timeout", cfg.CheckTimeout,
 		"batch_max", cfg.BatchMax,
+		"priority_label", cfg.PriorityLabel,
 	)
 
 	// Graceful shutdown context.
@@ -126,6 +127,7 @@ func run() error {
 		CheckTimeout:        cfg.CheckTimeout,
 		FallbackChecks:      cfg.RequiredChecks,
 		MergeLabel:          cfg.MergeLabel,
+		PriorityLabel:       cfg.PriorityLabel,
 		SuccessTimeout:      5 * time.Minute,
 		SkipQueueIfUpToDate: cfg.SkipQueueIfUpToDate,
 		BatchMax:            cfg.BatchMax,
