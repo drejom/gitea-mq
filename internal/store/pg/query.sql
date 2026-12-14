@@ -69,6 +69,7 @@ ORDER BY r.owner, r.name, qe.target_branch, qe.enqueued_at ASC;
 -- unchanged.
 SELECT * FROM queue_entries
 WHERE repo_id = $1 AND target_branch = $2
+  AND state NOT IN ('failed', 'cancelled')
 ORDER BY (state IN ('testing', 'success')) DESC, enqueued_at ASC
 LIMIT 1;
 

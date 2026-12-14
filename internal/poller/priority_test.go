@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/Mic92/gitea-mq/internal/forge"
+	"github.com/Mic92/gitea-mq/internal/monitor"
 	"github.com/Mic92/gitea-mq/internal/poller"
 	"github.com/Mic92/gitea-mq/internal/queue"
 	"github.com/Mic92/gitea-mq/internal/store/pg"
@@ -22,7 +23,8 @@ type priorityFixture struct {
 	repoID  int64
 	labels  map[int64][]string
 	failGet map[int64]bool
-	started []string // head SHAs passed to CreateMergeBranch
+	noAuto  map[int64]bool // automerge cancelled
+	started []string       // head SHAs passed to CreateMergeBranch
 }
 
 // setupPriorityTest enqueues automerge PRs 1..n on main in FIFO order. GetPR
@@ -32,12 +34,12 @@ func setupPriorityTest(t *testing.T, label string, n int64) *priorityFixture {
 	svc, ctx, repoID := testutil.TestQueueService(t)
 	f := &priorityFixture{
 		mock: &forge.MockForge{}, svc: svc, ctx: ctx, repoID: repoID,
-		labels: map[int64][]string{}, failGet: map[int64]bool{},
+		labels: map[int64][]string{}, failGet: map[int64]bool{}, noAuto: map[int64]bool{},
 	}
 	pr := func(number int64) forge.PR {
 		return forge.PR{
 			Number: number, State: "open", HeadSHA: shaFor(number), BaseBranch: "main",
-			AutoMergeEnabled: true, Labels: f.labels[number],
+			AutoMergeEnabled: !f.noAuto[number], Labels: f.labels[number],
 		}
 	}
 	f.mock.ListOpenPRsFn = func(context.Context, string, string) ([]forge.PR, error) {
@@ -53,6 +55,10 @@ func setupPriorityTest(t *testing.T, label string, n int64) *priorityFixture {
 		}
 		p := pr(number)
 		return &p, nil
+	}
+	f.mock.CancelAutoMergeFn = func(_ context.Context, _, _ string, number int64) error {
+		f.noAuto[number] = true
+		return nil
 	}
 	f.mock.CreateMergeBranchFn = func(_ context.Context, _, _, _, headSHA, _ string) (string, bool, error) {
 		f.started = append(f.started, headSHA)
@@ -151,4 +157,42 @@ func TestPriority_LabelReadFailureFallsBackToFIFO(t *testing.T) {
 	f.poll(t)
 
 	f.assertTesting(t, 1)
+}
+
+// A promoted candidate that fails or times out is removed itself; the older
+// queued entries it jumped stay queued and the next poll starts the oldest.
+func TestPriority_FailedCandidateRemovedOlderQueuedStarts(t *testing.T) {
+	for name, remove := range map[string]func(context.Context, *monitor.Deps, *pg.QueueEntry) error{
+		"failure": func(ctx context.Context, d *monitor.Deps, e *pg.QueueEntry) error {
+			return monitor.HandleFailure(ctx, d, e, "ci/build", "")
+		},
+		"timeout": monitor.HandleTimeout,
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := setupPriorityTest(t, priorityLabel, 3)
+			f.labels[3] = []string{priorityLabel}
+
+			f.poll(t)
+			f.assertTesting(t, 3)
+
+			entry, _ := f.svc.GetEntry(f.ctx, f.repoID, 3)
+			mdeps := &monitor.Deps{Forge: f.mock, Queue: f.svc, Owner: "org", Repo: "app", RepoID: f.repoID}
+			if err := remove(f.ctx, mdeps, entry); err != nil {
+				t.Fatal(err)
+			}
+
+			if e, _ := f.svc.GetEntry(f.ctx, f.repoID, 3); e != nil {
+				t.Fatalf("failed PR #3 still in queue: %+v", e)
+			}
+			for _, pr := range []int64{1, 2} {
+				if e, _ := f.svc.GetEntry(f.ctx, f.repoID, pr); e == nil || e.State != pg.EntryStateQueued {
+					t.Fatalf("PR #%d = %+v, want queued", pr, e)
+				}
+			}
+
+			f.started = nil
+			f.poll(t)
+			f.assertTesting(t, 1)
+		})
+	}
 }

@@ -277,6 +277,7 @@ func (q *Queries) GetEntriesByIDs(ctx context.Context, ids []int64) ([]QueueEntr
 const getHeadOfQueue = `-- name: GetHeadOfQueue :one
 SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id FROM queue_entries
 WHERE repo_id = $1 AND target_branch = $2
+  AND state NOT IN ('failed', 'cancelled')
 ORDER BY (state IN ('testing', 'success')) DESC, enqueued_at ASC
 LIMIT 1
 `
