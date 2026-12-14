@@ -34,6 +34,10 @@ type Deps struct {
 	FallbackChecks []string
 	// MergeLabel enqueues labeled PRs (stack-aware on GitHub); empty disables.
 	MergeLabel string
+	// PriorityLabel, when set, picks the oldest queued PR carrying it ahead
+	// of older unlabelled ones when nothing is in flight; empty keeps FIFO.
+	// Applies to the single-PR path only; batching ignores it.
+	PriorityLabel string
 	// SuccessTimeout is how long a PR may sit in "success" without merging
 	// before we assume the forge's auto-merge failed.
 	SuccessTimeout time.Duration
@@ -690,8 +694,13 @@ func startQueuedHeads(ctx context.Context, deps *Deps, result *PollResult) {
 			result.Errors = append(result.Errors, fmt.Errorf("get head for branch %s: %w", entry.TargetBranch, err))
 			continue
 		}
+		// An in-flight entry sorts first, so a queued head means nothing is
+		// testing on this branch: priority never preempts a candidate.
 		if head == nil || head.State != pg.EntryStateQueued {
 			continue
+		}
+		if !deps.Batch.Enabled() {
+			head = selectPriorityCandidate(ctx, deps, head)
 		}
 		current, err := deps.Forge.GetPR(ctx, deps.Owner, deps.Repo, head.PrNumber)
 		if err != nil {
@@ -728,6 +737,39 @@ func startQueuedHeads(ctx context.Context, deps *Deps, result *PollResult) {
 			slog.Info("started testing for head-of-queue", "pr", head.PrNumber, "branch", startResult.MergeBranchName)
 		}
 	}
+}
+
+// selectPriorityCandidate returns the oldest queued entry whose PR carries
+// PriorityLabel, or head when none does. Labels are read at selection time;
+// any read failure falls back to head (FIFO) so the queue never stalls.
+func selectPriorityCandidate(ctx context.Context, deps *Deps, head *pg.QueueEntry) *pg.QueueEntry {
+	if deps.PriorityLabel == "" {
+		return head
+	}
+	entries, err := deps.Queue.List(ctx, deps.RepoID, head.TargetBranch)
+	if err != nil {
+		slog.Warn("priority selection: list queue failed, using FIFO", "branch", head.TargetBranch, "error", err)
+		return head
+	}
+	for i := range entries {
+		entry := &entries[i]
+		if entry.State != pg.EntryStateQueued {
+			continue
+		}
+		pr, err := deps.Forge.GetPR(ctx, deps.Owner, deps.Repo, entry.PrNumber)
+		if err != nil {
+			slog.Warn("priority selection: label read failed, using FIFO", "pr", entry.PrNumber, "error", err)
+			return head
+		}
+		if pr == nil || !pr.HasLabel(deps.PriorityLabel) {
+			continue
+		}
+		if entry.PrNumber != head.PrNumber {
+			slog.Info("priority label selects PR ahead of FIFO head", "pr", entry.PrNumber, "fifo_head", head.PrNumber, "label", deps.PriorityLabel)
+		}
+		return entry
+	}
+	return head
 }
 
 // tryFastForwardSuccess promotes head straight to success when it already

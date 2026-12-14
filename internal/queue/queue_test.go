@@ -318,3 +318,25 @@ func TestPosition(t *testing.T) {
 		t.Fatalf("unknown PR position = %d, want 0", pos)
 	}
 }
+
+// A candidate started ahead of older queued entries (priority label) stays
+// the head while in flight.
+func TestHeadPrefersInFlightOverOlderQueued(t *testing.T) {
+	svc, ctx, repoID := testutil.TestQueueService(t)
+	for _, pr := range []int64{10, 20} {
+		if _, err := svc.Enqueue(ctx, repoID, pr, "sha", "main"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := svc.UpdateState(ctx, repoID, 20, pg.EntryStateTesting); err != nil {
+		t.Fatal(err)
+	}
+
+	head, err := svc.Head(ctx, repoID, "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if head.PrNumber != 20 {
+		t.Fatalf("expected in-flight head PR #20, got #%d", head.PrNumber)
+	}
+}

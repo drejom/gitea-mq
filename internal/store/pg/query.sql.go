@@ -277,7 +277,8 @@ func (q *Queries) GetEntriesByIDs(ctx context.Context, ids []int64) ([]QueueEntr
 const getHeadOfQueue = `-- name: GetHeadOfQueue :one
 SELECT id, repo_id, pr_number, pr_head_sha, target_branch, state, enqueued_at, testing_started_at, completed_at, merge_branch_name, merge_branch_sha, error_message, active_batch_id FROM queue_entries
 WHERE repo_id = $1 AND target_branch = $2
-ORDER BY enqueued_at ASC
+  AND state NOT IN ('failed', 'cancelled')
+ORDER BY (state IN ('testing', 'success')) DESC, enqueued_at ASC
 LIMIT 1
 `
 
@@ -286,6 +287,10 @@ type GetHeadOfQueueParams struct {
 	TargetBranch string `json:"target_branch"`
 }
 
+// In-flight entries (testing/success) outrank queued ones so a candidate
+// selected ahead of older queued entries (priority label) stays the head.
+// Under pure FIFO the in-flight entry is always the oldest, so the order is
+// unchanged.
 func (q *Queries) GetHeadOfQueue(ctx context.Context, arg GetHeadOfQueueParams) (QueueEntry, error) {
 	row := q.db.QueryRow(ctx, getHeadOfQueue, arg.RepoID, arg.TargetBranch)
 	var i QueueEntry
