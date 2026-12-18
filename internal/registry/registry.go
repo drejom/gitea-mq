@@ -39,6 +39,7 @@ type Deps struct {
 	FallbackChecks      []string
 	MergeLabel          string
 	PriorityLabel       string
+	SoloLabels          []string
 	SuccessTimeout      time.Duration
 	SkipQueueIfUpToDate bool
 	BatchMax            int
@@ -118,6 +119,7 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 			ExternalURL:    r.deps.ExternalURL,
 			BatchMax:       r.deps.BatchMax,
 			BisectMaxSteps: r.deps.BisectMaxSteps,
+			SoloLabels:     r.deps.SoloLabels,
 			CheckTimeout:   r.deps.CheckTimeout,
 			FallbackChecks: r.deps.FallbackChecks,
 			MergeLabel:     r.deps.MergeLabel,

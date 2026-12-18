@@ -258,3 +258,23 @@ func TestLoad_GiteaOnlyStillWorks(t *testing.T) {
 		t.Errorf("Repos() = %+v", cfg.Repos())
 	}
 }
+
+func TestLoad_SoloLabels(t *testing.T) {
+	setEnv(t, giteaEnv)
+	t.Setenv("GITEA_MQ_SOLO_LABEL", "")
+	cfg, err := Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.SoloLabels != nil {
+		t.Fatalf("default SoloLabels = %q, want none", cfg.SoloLabels)
+	}
+	t.Setenv("GITEA_MQ_SOLO_LABEL", " mq-solo , ,renovate")
+	cfg, err = Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(cfg.SoloLabels, "|") != "mq-solo|renovate" {
+		t.Fatalf("SoloLabels = %q", cfg.SoloLabels)
+	}
+}

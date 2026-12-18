@@ -28,6 +28,7 @@ type Config struct {
 	RequiredChecks      []string
 	MergeLabel          string
 	PriorityLabel       string
+	SoloLabels          []string
 	SkipQueueIfUpToDate bool
 	BatchMax            int
 	BisectMaxSteps      int
@@ -142,13 +143,7 @@ func Load() (*Config, error) {
 		}
 	}
 
-	if checks := os.Getenv("GITEA_MQ_REQUIRED_CHECKS"); checks != "" {
-		for _, c := range strings.Split(checks, ",") {
-			if c = strings.TrimSpace(c); c != "" {
-				cfg.RequiredChecks = append(cfg.RequiredChecks, c)
-			}
-		}
-	}
+	cfg.RequiredChecks = parseList(os.Getenv("GITEA_MQ_REQUIRED_CHECKS"))
 
 	cfg.MergeLabel = envOrDefault("GITEA_MQ_MERGE_LABEL", "merge-queue")
 	if cfg.MergeLabel == "none" {
@@ -157,6 +152,9 @@ func Load() (*Config, error) {
 
 	// Empty keeps pure FIFO head selection.
 	cfg.PriorityLabel = strings.TrimSpace(os.Getenv("GITEA_MQ_PRIORITY_LABEL"))
+
+	// Empty batches every queued PR.
+	cfg.SoloLabels = parseList(os.Getenv("GITEA_MQ_SOLO_LABEL"))
 
 	cfg.SkipQueueIfUpToDate, err = parseBool("GITEA_MQ_SKIP_QUEUE_IF_UP_TO_DATE", true)
 	if err != nil {
@@ -303,6 +301,17 @@ func parseRepos(s string, kind forge.Kind) ([]forge.RepoRef, error) {
 		return nil, fmt.Errorf("no repos specified")
 	}
 	return repos, nil
+}
+
+// parseList splits a comma-separated value, dropping blanks; empty is nil.
+func parseList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 func parseInt(envKey string, defaultVal, minVal int) (int, error) {
