@@ -180,6 +180,53 @@ func (s *Service) ClearCheckStatuses(ctx context.Context, ids []int64) error {
 	return s.queries().ClearCheckStatuses(ctx, ids)
 }
 
+// ReleaseBatches cancels every live batch for a repo and returns its members
+// to the queue, so turning batching off never strands an entry that only the
+// batch engine would advance. Members keep their enqueue order. Returns the
+// number of entries released.
+func (s *Service) ReleaseBatches(ctx context.Context, repoID int64) (int, error) {
+	released := 0
+	err := s.withTx(ctx, func(q *pg.Queries) error {
+		entries, err := q.ListActiveEntriesByRepo(ctx, repoID)
+		if err != nil {
+			return fmt.Errorf("list active entries: %w", err)
+		}
+		var ids []int64
+		var members []pg.QueueEntry
+		for _, e := range entries {
+			if e.ActiveBatchID.Valid {
+				ids = append(ids, e.ID)
+				members = append(members, e)
+			}
+		}
+		if err := q.CancelBatchesByRepo(ctx, repoID); err != nil {
+			return fmt.Errorf("cancel batches: %w", err)
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := q.SetEntryActiveBatch(ctx, pg.SetEntryActiveBatchParams{Ids: ids}); err != nil {
+			return fmt.Errorf("clear active batch: %w", err)
+		}
+		if err := q.ClearEntryMergeBranch(ctx, ids); err != nil {
+			return fmt.Errorf("clear merge branch: %w", err)
+		}
+		if err := q.ClearCheckStatuses(ctx, ids); err != nil {
+			return fmt.Errorf("clear check statuses: %w", err)
+		}
+		for _, e := range members {
+			if err := q.UpdateEntryState(ctx, pg.UpdateEntryStateParams{
+				RepoID: repoID, PrNumber: e.PrNumber, State: pg.EntryStateQueued,
+			}); err != nil {
+				return fmt.Errorf("requeue PR #%d: %w", e.PrNumber, err)
+			}
+		}
+		released = len(ids)
+		return nil
+	})
+	return released, err
+}
+
 // CancelLiveBatches marks every live batch for a repo cancelled. Used on repo
 // removal so the unique-live index does not block a future re-add.
 func (s *Service) CancelLiveBatches(ctx context.Context, repoID int64) error {

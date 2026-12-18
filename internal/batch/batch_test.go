@@ -661,3 +661,33 @@ func TestHandlePass_CancelsAutoMergeBeforeSuccess(t *testing.T) {
 		t.Fatalf("CancelAutoMerge calls = %v, want both PRs", cancelled)
 	}
 }
+
+func TestReleaseBatches_RequeuesMembersInOrder(t *testing.T) {
+	e, _, svc, ctx := setup(t, 10, 20, 30)
+	if _, err := e.FormAndBuild(ctx, "main"); err != nil {
+		t.Fatal(err)
+	}
+	mustLive(t, svc, ctx, e.RepoID)
+
+	n, err := svc.ReleaseBatches(ctx, e.RepoID)
+	if err != nil || n != 3 {
+		t.Fatalf("ReleaseBatches = %d, %v; want 3 released", n, err)
+	}
+	if b, _ := svc.GetLiveBatch(ctx, e.RepoID, "main"); b != nil {
+		t.Fatalf("batch %d still live after release", b.ID)
+	}
+	for _, pr := range []int64{10, 20, 30} {
+		ent, _ := svc.GetEntry(ctx, e.RepoID, pr)
+		if ent.State != pg.EntryStateQueued || ent.ActiveBatchID.Valid || ent.MergeBranchSha.Valid {
+			t.Fatalf("PR #%d not requeued cleanly: %+v", pr, ent)
+		}
+	}
+	head, err := svc.Head(ctx, e.RepoID, "main")
+	if err != nil || head.PrNumber != 10 {
+		t.Fatalf("head after release = %+v, %v; want PR #10 first", head, err)
+	}
+	// Nothing live: a second release is a no-op.
+	if n, err := svc.ReleaseBatches(ctx, e.RepoID); err != nil || n != 0 {
+		t.Fatalf("second ReleaseBatches = %d, %v", n, err)
+	}
+}

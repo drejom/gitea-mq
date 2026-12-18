@@ -128,6 +128,16 @@ func (r *RepoRegistry) Add(ctx context.Context, ref forge.RepoRef) error {
 		}
 	}
 
+	if batchEngine == nil {
+		// Batching off: the legacy loop skips batch members, so a batch left
+		// live by an earlier BATCH_MAX > 1 run would stall the queue.
+		if n, err := r.deps.Queue.ReleaseBatches(ctx, repo.ID); err != nil {
+			slog.Warn("failed to release live batches", "repo", key, "error", err)
+		} else if n > 0 {
+			slog.Info("batching off: released live batch members to the queue", "repo", key, "entries", n)
+		}
+	}
+
 	var spare []string
 	if batchEngine != nil {
 		spare, _ = batchEngine.LiveBranchNames(ctx)
