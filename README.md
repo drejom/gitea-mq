@@ -111,6 +111,9 @@ Trade-offs and prerequisites:
 - Before reporting success on a landed PR, gitea-mq cancels its scheduled
   auto-merge, so the forge cannot merge the already-landed PR again.
 - `GITEA_MQ_SOLO_LABEL` keeps high-risk PRs out of shared batches.
+- Setting `BATCH_MAX` back to `1` is a safe rollback: on startup with batching
+  off, any batch left live is cancelled and its members return to the queue in
+  their original order.
 
 ## Repo selection
 
