@@ -47,6 +47,9 @@ type Engine struct {
 
 	BatchMax       int
 	BisectMaxSteps int
+	// SoloLabels: a queued PR carrying any of them is never batched with
+	// another PR; it is tested and lands alone.
+	SoloLabels     []string
 	CheckTimeout   time.Duration
 	FallbackChecks []string
 	MergeLabel     string
@@ -136,12 +139,52 @@ func (e *Engine) FormAndBuild(ctx context.Context, targetBranch string) (*pg.Bat
 		}
 		return nil, nil
 	}
-	b, err := e.Queue.FormBatch(ctx, e.RepoID, targetBranch, e.BatchMax)
+	b, err := e.Queue.FormBatch(ctx, e.RepoID, targetBranch, e.batchLimit(ctx, targetBranch))
 	if err != nil || b == nil {
 		return nil, err
 	}
 	slog.Info("batch formed", "batch", b.ID, "branch", targetBranch, "members", len(b.MemberIds))
 	return b, e.Build(ctx, b)
+}
+
+// batchLimit caps the next batch so a solo-labelled PR is never batched with
+// another: a solo PR at the queue head forms a batch of one, and a solo PR
+// further back ends the batch before it. Labels are read at formation time;
+// a read failure ends the batch before the unreadable PR (a head failure
+// forms a batch of one), so batching never guesses a PR is batchable.
+func (e *Engine) batchLimit(ctx context.Context, targetBranch string) int {
+	if len(e.SoloLabels) == 0 || e.BatchMax == 1 {
+		return e.BatchMax
+	}
+	entries, err := e.Queue.List(ctx, e.RepoID, targetBranch)
+	if err != nil {
+		slog.Warn("solo selection: list queue failed, forming a batch of one", "branch", targetBranch, "error", err)
+		return 1
+	}
+	n := 0
+	for i := range entries {
+		entry := &entries[i]
+		if entry.State != pg.EntryStateQueued {
+			continue
+		}
+		if e.BatchMax > 0 && n >= e.BatchMax {
+			break
+		}
+		pr, err := e.Forge.GetPR(ctx, e.Owner, e.Repo, entry.PrNumber)
+		if err != nil {
+			slog.Warn("solo selection: label read failed, ending batch", "pr", entry.PrNumber, "error", err)
+			return max(n, 1)
+		}
+		if pr != nil && slices.ContainsFunc(e.SoloLabels, pr.HasLabel) {
+			slog.Info("solo label keeps PR out of a shared batch", "pr", entry.PrNumber, "position", n)
+			return max(n, 1)
+		}
+		n++
+	}
+	if n == 0 {
+		return e.BatchMax
+	}
+	return n
 }
 
 // Build constructs the batch branch by merging current_ids onto the target
@@ -280,6 +323,11 @@ func (e *Engine) HandlePass(ctx context.Context, b *pg.Batch) error {
 	var wg sync.WaitGroup
 	for i := range entries {
 		ent := &entries[i]
+		// The target already contains this PR. Withdraw any scheduled
+		// auto-merge before the success status, or the forge could act on
+		// it and merge the landed PR a second time.
+		logutil.WarnIfErr(e.Forge.CancelAutoMerge(ctx, e.Owner, e.Repo, ent.PrNumber),
+			"cancel auto-merge failed", "pr", ent.PrNumber)
 		logutil.WarnIfErr(e.Forge.SetMQStatus(ctx, e.Owner, e.Repo, ent.PrHeadSha, forge.MQStatus{
 			State: pg.CheckStateSuccess, Description: desc, TargetURL: e.prURL(ent.PrNumber),
 		}), "set mq status failed", "pr", ent.PrNumber)

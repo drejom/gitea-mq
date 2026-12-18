@@ -74,6 +74,7 @@ variables.
 | `GITEA_MQ_REQUIRED_CHECKS` | no | - | Fallback required CI contexts when branch protection has none (comma-separated) |
 | `GITEA_MQ_MERGE_LABEL` | no | `merge-queue` | Label that enqueues a PR (stack-aware on GitHub); set to `none` to disable |
 | `GITEA_MQ_PRIORITY_LABEL` | no | — | When nothing is testing, start the oldest queued PR carrying this label ahead of older unlabelled ones (FIFO within each class). Never preempts an in-flight PR; a label read failure falls back to FIFO. Unset = pure FIFO. Ignored when batching is on |
+| `GITEA_MQ_SOLO_LABEL` | no | — | Comma-separated labels. With batching on, a queued PR carrying any of them is never batched with another PR: at the head it forms a batch of one, further back it ends the batch before it. A label read failure also ends the batch. Unset = batch every PR |
 | `GITEA_MQ_BATCH_MAX` | no | `1` | Max PRs tested together as one batch. `1` = batching off (legacy behaviour). `0` = everything currently queued |
 | `GITEA_MQ_BISECT_MAX_STEPS` | no | `0` | Cap on CI builds spent bisecting one batch. `0` = unlimited |
 | `GITEA_MQ_REFRESH_INTERVAL` | no | `10s` | Dashboard auto-refresh interval |
@@ -105,7 +106,11 @@ Trade-offs and prerequisites:
   can land both (each half passes alone). This matches bors-ng; keep
   `BATCH_MAX` modest if it bothers you.
 - If the forge does not detect a PR as merged within ~10s of the fast-forward,
-  gitea-mq closes it with a "Merged as `<sha>`" comment.
+  gitea-mq closes it with a "Merged as `<sha>`" comment. On Gitea, enable the
+  repository's *autodetect manual merge* so landed PRs read as merged.
+- Before reporting success on a landed PR, gitea-mq cancels its scheduled
+  auto-merge, so the forge cannot merge the already-landed PR again.
+- `GITEA_MQ_SOLO_LABEL` keeps high-risk PRs out of shared batches.
 
 ## Repo selection
 

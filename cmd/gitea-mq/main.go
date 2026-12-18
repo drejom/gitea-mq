@@ -64,6 +64,7 @@ func run() error {
 		"check_timeout", cfg.CheckTimeout,
 		"batch_max", cfg.BatchMax,
 		"priority_label", cfg.PriorityLabel,
+		"solo_labels", cfg.SoloLabels,
 	)
 
 	// Graceful shutdown context.
@@ -128,6 +129,7 @@ func run() error {
 		FallbackChecks:      cfg.RequiredChecks,
 		MergeLabel:          cfg.MergeLabel,
 		PriorityLabel:       cfg.PriorityLabel,
+		SoloLabels:          cfg.SoloLabels,
 		SuccessTimeout:      5 * time.Minute,
 		SkipQueueIfUpToDate: cfg.SkipQueueIfUpToDate,
 		BatchMax:            cfg.BatchMax,

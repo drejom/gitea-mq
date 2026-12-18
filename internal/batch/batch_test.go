@@ -573,3 +573,91 @@ func TestPendingDrop(t *testing.T) {
 		t.Fatalf("expected done, got %+v", b)
 	}
 }
+
+// landNext forms the next batch, lands it and returns its PR numbers in order.
+func landNext(t *testing.T, e *batch.Engine, svc *queue.Service, ctx context.Context) []int64 {
+	t.Helper()
+	b, err := e.FormAndBuild(ctx, "main")
+	if err != nil || b == nil {
+		t.Fatalf("FormAndBuild: b=%v err=%v", b, err)
+	}
+	entries, err := svc.GetEntriesByIDs(ctx, b.CurrentIds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var prs []int64
+	for _, ent := range entries {
+		prs = append(prs, ent.PrNumber)
+	}
+	slices.Sort(prs)
+	if err := e.HandlePass(ctx, b); err != nil {
+		t.Fatal(err)
+	}
+	return prs
+}
+
+func TestFormAndBuild_SoloLabelNeverShared(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20, 30, 40, 50)
+	e.BatchMax = 4
+	e.SoloLabels = []string{"mq-solo", "renovate"}
+	labels := map[int64][]string{30: {"MQ-Solo"}, 40: {"renovate"}}
+	f.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
+		f.merged[n] = true
+		return &forge.PR{Number: n, Merged: f.merged[n], State: "open", Labels: labels[n]}, nil
+	}
+
+	// A solo PR further back ends the batch before it; at the head it
+	// lands alone, then batching resumes.
+	for _, want := range [][]int64{{10, 20}, {30}, {40}, {50}} {
+		if got := landNext(t, e, svc, ctx); !slices.Equal(got, want) {
+			t.Fatalf("batch = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestFormAndBuild_SoloLabelReadFailureEndsBatch(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20, 30)
+	e.BatchMax = 4
+	e.SoloLabels = []string{"mq-solo"}
+	failed := false
+	f.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
+		if n == 20 && !failed {
+			failed = true
+			return nil, errors.New("forge unavailable")
+		}
+		f.merged[n] = true
+		return &forge.PR{Number: n, Merged: true, State: "open"}, nil
+	}
+	for _, want := range [][]int64{{10}, {20, 30}} {
+		if got := landNext(t, e, svc, ctx); !slices.Equal(got, want) {
+			t.Fatalf("batch = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestHandlePass_CancelsAutoMergeBeforeSuccess(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20)
+	f.merged[10], f.merged[20] = true, true
+	landNext(t, e, svc, ctx)
+	cancelled := map[int64]int{}
+	for i, c := range f.Calls {
+		switch c.Method {
+		case "CancelAutoMerge":
+			cancelled[c.Args[2].(int64)] = i
+		case "SetMQStatus":
+			st := c.Args[3].(forge.MQStatus)
+			if st.State != pg.CheckStateSuccess {
+				continue
+			}
+			sha := c.Args[2].(string)
+			n := map[string]int64{"sha10": 10, "sha20": 20}[sha]
+			at, ok := cancelled[n]
+			if !ok || at > i {
+				t.Fatalf("success status for PR #%d before its auto-merge was cancelled", n)
+			}
+		}
+	}
+	if len(cancelled) != 2 {
+		t.Fatalf("CancelAutoMerge calls = %v, want both PRs", cancelled)
+	}
+}
