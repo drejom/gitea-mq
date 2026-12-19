@@ -59,6 +59,55 @@ func (s *Service) FormBatch(ctx context.Context, repoID int64, targetBranch stri
 	return &batch, nil
 }
 
+// FormBatchOf atomically creates a batch owning the given entries, in the
+// given order, when each is still queued for (repo, branch). Entries no
+// longer queued are skipped. Returns nil when none remain.
+func (s *Service) FormBatchOf(ctx context.Context, repoID int64, targetBranch string, ids []int64) (*pg.Batch, error) {
+	var batch pg.Batch
+	err := s.withTx(ctx, func(q *pg.Queries) error {
+		queued, err := q.TakeQueuedHead(ctx, pg.TakeQueuedHeadParams{
+			RepoID:       repoID,
+			TargetBranch: targetBranch,
+			Limit:        1 << 30,
+		})
+		if err != nil {
+			return fmt.Errorf("take queued head: %w", err)
+		}
+		still := make(map[int64]bool, len(queued))
+		for _, e := range queued {
+			still[e.ID] = true
+		}
+		members := make([]int64, 0, len(ids))
+		for _, id := range ids {
+			if still[id] {
+				members = append(members, id)
+			}
+		}
+		if len(members) == 0 {
+			return nil
+		}
+		batch, err = q.CreateBatch(ctx, pg.CreateBatchParams{
+			RepoID:       repoID,
+			TargetBranch: targetBranch,
+			MemberIds:    members,
+		})
+		if err != nil {
+			return fmt.Errorf("create batch: %w", err)
+		}
+		if err := q.SetEntryActiveBatch(ctx, pg.SetEntryActiveBatchParams{
+			ActiveBatchID: pgtype.Int8{Int64: batch.ID, Valid: true},
+			Ids:           members,
+		}); err != nil {
+			return fmt.Errorf("set active batch: %w", err)
+		}
+		return nil
+	})
+	if err != nil || batch.ID == 0 {
+		return nil, err
+	}
+	return &batch, nil
+}
+
 // GetLiveBatch returns the live (forming/testing) batch for a queue, or nil.
 func (s *Service) GetLiveBatch(ctx context.Context, repoID int64, targetBranch string) (*pg.Batch, error) {
 	b, err := s.queries().GetLiveBatch(ctx, pg.GetLiveBatchParams{

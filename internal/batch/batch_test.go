@@ -635,6 +635,69 @@ func TestFormAndBuild_SoloLabelReadFailureEndsBatch(t *testing.T) {
 	}
 }
 
+func TestFormAndBuild_PriorityFormsNextBatchFirst(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20, 30, 40, 50, 60)
+	e.BatchMax = 2
+	e.SoloLabels = []string{"mq-solo"}
+	e.PriorityLabel = "mq-priority"
+	labels := map[int64][]string{40: {"mq-priority"}, 60: {"MQ-Priority", "mq-solo"}}
+	f.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
+		f.merged[n] = true
+		return &forge.PR{Number: n, Merged: f.merged[n], State: "open", Labels: labels[n]}, nil
+	}
+	// Priority PRs lead in their own FIFO order, ahead of older PRs; a solo
+	// one still lands alone and ends the batch before it; then FIFO resumes.
+	for _, want := range [][]int64{{40}, {60}, {10, 20}, {30, 50}} {
+		if got := landNext(t, e, svc, ctx); !slices.Equal(got, want) {
+			t.Fatalf("batch = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestFormAndBuild_PriorityNeverChangesATestingBatch(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20, 30)
+	e.BatchMax = 2
+	e.PriorityLabel = "mq-priority"
+	labels := map[int64][]string{}
+	f.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
+		return &forge.PR{Number: n, State: "open", Labels: labels[n]}, nil
+	}
+	b, err := e.FormAndBuild(ctx, "main")
+	if err != nil || b == nil {
+		t.Fatalf("form: %v %v", b, err)
+	}
+	labels[30] = []string{"mq-priority"}
+	again, err := e.FormAndBuild(ctx, "main")
+	if err != nil || again != nil {
+		t.Fatalf("a testing batch must not change: %v %v", again, err)
+	}
+	live := mustLive(t, svc, ctx, e.RepoID)
+	if !slices.Equal(live.MemberIds, b.MemberIds) {
+		t.Fatalf("members changed: %v -> %v", b.MemberIds, live.MemberIds)
+	}
+}
+
+func TestFormAndBuild_PriorityLabelReadFailureFallsBackToFIFO(t *testing.T) {
+	e, f, svc, ctx := setup(t, 10, 20, 30)
+	e.BatchMax = 4
+	e.PriorityLabel = "mq-priority"
+	failed := false
+	f.GetPRFn = func(_ context.Context, _, _ string, n int64) (*forge.PR, error) {
+		if n == 20 && !failed {
+			failed = true
+			return nil, errors.New("forge unavailable")
+		}
+		f.merged[n] = true
+		labels := map[int64][]string{30: {"mq-priority"}}
+		return &forge.PR{Number: n, Merged: true, State: "open", Labels: labels[n]}, nil
+	}
+	for _, want := range [][]int64{{10}, {20, 30}} {
+		if got := landNext(t, e, svc, ctx); !slices.Equal(got, want) {
+			t.Fatalf("batch = %v, want %v", got, want)
+		}
+	}
+}
+
 func TestHandlePass_CancelsAutoMergeBeforeSuccess(t *testing.T) {
 	e, f, svc, ctx := setup(t, 10, 20)
 	f.merged[10], f.merged[20] = true, true

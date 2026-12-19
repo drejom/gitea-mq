@@ -49,7 +49,10 @@ type Engine struct {
 	BisectMaxSteps int
 	// SoloLabels: a queued PR carrying any of them is never batched with
 	// another PR; it is tested and lands alone.
-	SoloLabels     []string
+	SoloLabels []string
+	// PriorityLabel: queued PRs carrying it form the next batch ahead of
+	// older unlabelled PRs. A batch already testing is never changed.
+	PriorityLabel  string
 	CheckTimeout   time.Duration
 	FallbackChecks []string
 	MergeLabel     string
@@ -139,12 +142,87 @@ func (e *Engine) FormAndBuild(ctx context.Context, targetBranch string) (*pg.Bat
 		}
 		return nil, nil
 	}
-	b, err := e.Queue.FormBatch(ctx, e.RepoID, targetBranch, e.batchLimit(ctx, targetBranch))
+	var b *pg.Batch
+	if e.PriorityLabel == "" {
+		b, err = e.Queue.FormBatch(ctx, e.RepoID, targetBranch, e.batchLimit(ctx, targetBranch))
+	} else {
+		b, err = e.Queue.FormBatchOf(ctx, e.RepoID, targetBranch, e.prioritySelection(ctx, targetBranch))
+	}
 	if err != nil || b == nil {
 		return nil, err
 	}
 	slog.Info("batch formed", "batch", b.ID, "branch", targetBranch, "members", len(b.MemberIds))
 	return b, e.Build(ctx, b)
+}
+
+// prioritySelection orders the queued entries with PriorityLabel PRs first
+// (FIFO within each group), then applies BatchMax and the solo rule over that
+// order: a solo PR first forms a batch of one, and a solo PR further back
+// ends the batch before it. Any label read failure falls back to FIFO with
+// the solo rule, so the queue never stalls and never guesses.
+func (e *Engine) prioritySelection(ctx context.Context, targetBranch string) []int64 {
+	entries, err := e.Queue.List(ctx, e.RepoID, targetBranch)
+	if err != nil {
+		slog.Warn("priority selection: list queue failed, forming a batch of one", "branch", targetBranch, "error", err)
+		return nil
+	}
+	type candidate struct {
+		id       int64
+		pr       int64
+		priority bool
+		solo     bool
+	}
+	var all []candidate
+	fifo := false
+	for i := range entries {
+		entry := &entries[i]
+		if entry.State != pg.EntryStateQueued {
+			continue
+		}
+		c := candidate{id: entry.ID, pr: entry.PrNumber}
+		pr, err := e.Forge.GetPR(ctx, e.Owner, e.Repo, entry.PrNumber)
+		if err != nil {
+			// Unreadable: never batched with another PR, and no reordering.
+			slog.Warn("priority selection: label read failed, using FIFO", "pr", entry.PrNumber, "error", err)
+			fifo, c.solo = true, true
+		} else if pr != nil {
+			c.priority = pr.HasLabel(e.PriorityLabel)
+			c.solo = slices.ContainsFunc(e.SoloLabels, pr.HasLabel)
+		}
+		all = append(all, c)
+	}
+	ordered := all
+	if !fifo {
+		ordered = make([]candidate, 0, len(all))
+		for _, c := range all {
+			if c.priority {
+				ordered = append(ordered, c)
+			}
+		}
+		for _, c := range all {
+			if !c.priority {
+				ordered = append(ordered, c)
+			}
+		}
+	}
+	ids := make([]int64, 0, len(ordered))
+	for _, c := range ordered {
+		if e.BatchMax > 0 && len(ids) >= e.BatchMax {
+			break
+		}
+		if c.solo {
+			if len(ids) == 0 {
+				ids = append(ids, c.id)
+			}
+			break
+		}
+		ids = append(ids, c.id)
+	}
+	if len(ids) > 0 && ordered[0].priority && len(all) > 0 && all[0].id != ordered[0].id {
+		slog.Info("priority label selects next batch ahead of FIFO head", "pr", ordered[0].pr,
+			"fifo_head", all[0].pr, "label", e.PriorityLabel, "members", len(ids))
+	}
+	return ids
 }
 
 // batchLimit caps the next batch so a solo-labelled PR is never batched with
