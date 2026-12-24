@@ -96,6 +96,30 @@ func TestProcessCheckStatus_ChangedHeadNeverReportsSuccess(t *testing.T) {
 	}
 }
 
+// A PR that merged or closed at the queued head is still refused, but the
+// refusal must not claim its head changed.
+func TestProcessCheckStatus_NotOpenAtSameHeadNamesTheState(t *testing.T) {
+	for want, pr := range map[string]*gitea.PR{
+		"already merged": {Index: 42, State: "closed", HasMerged: true, Head: &gitea.PRRef{Sha: "sha42"}},
+		"no longer open": {Index: 42, State: "closed", Head: &gitea.PRRef{Sha: "sha42"}},
+	} {
+		t.Run(want, func(t *testing.T) {
+			deps, mock, svc, ctx, repoID := setupMonitorTest(t)
+			withBranchProtection(mock, "gitea-mq", "ci/build")
+			entry := testutil.EnqueueTesting(t, svc, repoID, 42, "sha42", "candidate")
+			mock.GetPRFn = func(_ context.Context, _, _ string, _ int64) (*gitea.PR, error) { return pr, nil }
+
+			err := monitor.ProcessCheckStatus(ctx, deps, entry, "ci/build", pg.CheckStateSuccess, "")
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "head changed") {
+				t.Fatalf("expected refusal naming %q, got %v", want, err)
+			}
+			if len(mock.CallsTo("CreateCommitStatus")) != 0 {
+				t.Fatal("must not report success on a PR that is not open")
+			}
+		})
+	}
+}
+
 // A required check fails → gitea-mq set to failure, automerge cancelled,
 // comment posted, merge branch deleted, queue advances.
 func TestProcessCheckStatus_Failure_CancelsAndAdvances(t *testing.T) {
