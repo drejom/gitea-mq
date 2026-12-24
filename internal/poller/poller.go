@@ -707,8 +707,8 @@ func startQueuedHeads(ctx context.Context, deps *Deps, result *PollResult) {
 			result.Errors = append(result.Errors, fmt.Errorf("get current PR #%d before testing: %w", head.PrNumber, err))
 			continue
 		}
-		if current == nil || current.State != "open" || current.HeadSHA != head.PrHeadSha {
-			result.Errors = append(result.Errors, fmt.Errorf("PR #%d head changed before testing; candidate withheld", head.PrNumber))
+		if reason := current.StaleReason(head.PrHeadSha); reason != "" {
+			result.Errors = append(result.Errors, fmt.Errorf("PR #%d %s before testing; candidate withheld", head.PrNumber, reason))
 			continue
 		}
 
@@ -790,8 +790,8 @@ func tryFastForwardSuccess(ctx context.Context, deps *Deps, result *PollResult, 
 		result.Errors = append(result.Errors, fmt.Errorf("get current PR #%d before fast-forward success: %w", head.PrNumber, err))
 		return true
 	}
-	if current == nil || current.State != "open" || current.HeadSHA != head.PrHeadSha {
-		result.Errors = append(result.Errors, fmt.Errorf("PR #%d head changed before fast-forward success; candidate withheld", head.PrNumber))
+	if reason := current.StaleReason(head.PrHeadSha); reason != "" {
+		result.Errors = append(result.Errors, fmt.Errorf("PR #%d %s before fast-forward success; candidate withheld", head.PrNumber, reason))
 		return true
 	}
 

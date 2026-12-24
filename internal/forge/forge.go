@@ -127,6 +127,22 @@ type PR struct {
 	Labels           []string
 }
 
+// StaleReason says why the PR can no longer take a result for queuedSHA, or
+// returns "" when it is open at that head.
+func (p *PR) StaleReason(queuedSHA string) string {
+	switch {
+	case p == nil:
+		return "not found"
+	case p.Merged:
+		return "already merged"
+	case p.State != "open":
+		return fmt.Sprintf("no longer open (state %q)", p.State)
+	case p.HeadSHA != queuedSHA:
+		return fmt.Sprintf("head changed from %s to %s", queuedSHA, p.HeadSHA)
+	}
+	return ""
+}
+
 // HasLabel reports whether the PR carries the given label (case-insensitive,
 // matching forge semantics).
 func (p *PR) HasLabel(name string) bool {

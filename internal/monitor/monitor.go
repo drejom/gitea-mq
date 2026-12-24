@@ -153,12 +153,8 @@ func HandleSuccess(ctx context.Context, deps *Deps, entry *pg.QueueEntry) error 
 	if err != nil {
 		return fmt.Errorf("get current PR #%d before success: %w", entry.PrNumber, err)
 	}
-	if current == nil || current.State != "open" || current.HeadSHA != entry.PrHeadSha {
-		currentSHA := ""
-		if current != nil {
-			currentSHA = current.HeadSHA
-		}
-		return fmt.Errorf("PR #%d head changed from %s to %s; refusing success status", entry.PrNumber, entry.PrHeadSha, currentSHA)
+	if reason := current.StaleReason(entry.PrHeadSha); reason != "" {
+		return fmt.Errorf("PR #%d %s; refusing success status", entry.PrNumber, reason)
 	}
 	slog.Info("all checks passed", "pr", entry.PrNumber)
 
